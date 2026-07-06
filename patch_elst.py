@@ -64,7 +64,7 @@ def main(src, dst, trim_seconds):
         assert entry_count == 1, f"expected 1 elst entry, got {entry_count}"
 
         old_duration, old_media_time = struct.unpack_from(">Ii", data, elst_off + 16)
-        media_time = int(trim_seconds * media_timescale)
+        media_time = round(trim_seconds * media_timescale)
         presented_media = media_duration - media_time
         # ffmpeg writes elst segment_duration in media timescale (spec says
         # movie timescale); follow whichever convention the file already uses.

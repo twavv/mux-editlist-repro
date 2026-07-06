@@ -1,35 +1,50 @@
 #!/bin/bash
-# Builds mux-editlist-repro.mp4 entirely from ffmpeg test sources (no real content).
+# Builds the repro and control files entirely from ffmpeg test sources
+# (no real content).
 #
-# The file mimics what AVFoundation-based recorders (QuickTime screen recording,
-# etc.) produce when video capture starts before audio: the video track contains
-# 2 extra seconds of media at the start, trimmed off via an MP4 edit list (elst
+# Both files mimic what AVFoundation-based recorders (QuickTime screen
+# recording, etc.) produce when video capture starts before audio: the video
+# track contains extra leading media, trimmed off via an MP4 edit list (elst
 # with media_time > 0). Compliant players (QuickTime, Chrome, Safari, VLC,
-# ffmpeg) honor the edit list and play A/V in sync. A pipeline that ignores the
-# edit list plays the extra 2s of video and desyncs A/V by a constant 2s.
+# ffmpeg) honor the edit list and play A/V in sync.
+#
+# The two files differ only in where the trim point falls relative to video
+# keyframes — which is what determines whether Mux honors the edit list:
+#
+#   control-keyframe-aligned.mp4  trim at 2.0s, keyframes every 2.0s
+#                                 -> trim is ON a sync sample -> Mux honors it
+#   mux-editlist-repro.mp4        trim at 1.8429s, keyframes every 2.4s
+#                                 -> trim is mid-GOP -> Mux IGNORES it
 #
 # The content is an A/V sync test pattern: a beep + flash every 3 seconds.
-# In-sync playback shows flash and beep together; if the edit list is ignored,
-# every flash is 2 seconds late relative to its beep.
+# In-sync playback shows flash and beep together; when the edit list is
+# ignored, every flash is ~1.8s late relative to its beep.
 set -euo pipefail
 
-# 32s of in-sync beep+flash test pattern, H.264 Baseline + AAC (matches the
-# characteristics of the real-world files that trigger the bug)
+# Control: keyframe-aligned trim (Mux handles this correctly).
 ffmpeg -y -f lavfi \
   -i "avsynctest=duration=32:size=640x360:framerate=25:samplerate=48000:period=3[out1][out0]" \
   -map 0:v -map 0:a \
   -c:v libx264 -profile:v baseline -pix_fmt yuv420p -g 50 \
-  -c:a aac -b:a 96k base32.mp4
+  -c:a aac -b:a 96k base-control.mp4
+ffmpeg -y -i base-control.mp4 -ss 2 -i base-control.mp4 -map 0:v -map 1:a \
+  -c:v copy -c:a aac unpatched-control.mp4
+python3 patch_elst.py unpatched-control.mp4 control-keyframe-aligned.mp4 2
 
-# Full 32s video track + audio track starting 2s into the content (30s).
-# Played flat, this file is OUT of sync by 2s.
-ffmpeg -y -i base32.mp4 -ss 2 -i base32.mp4 -map 0:v -map 1:a \
-  -c:v copy -c:a aac repro_unpatched.mp4
+# Repro: mid-GOP trim (Mux drops the edit list). Parameters mirror a real
+# QuickTime screen recording that triggered the bug: video timescale 30000,
+# elst media_time 55287 (1.8429s), keyframe interval > trim offset.
+ffmpeg -y -f lavfi \
+  -i "avsynctest=duration=32:size=640x360:framerate=25:samplerate=48000:period=3[out1][out0]" \
+  -map 0:v -map 0:a \
+  -c:v libx264 -profile:v baseline -pix_fmt yuv420p -g 60 -video_track_timescale 30000 \
+  -c:a aac -b:a 96k base-repro.mp4
+ffmpeg -y -i base-repro.mp4 -ss 1.8429 -i base-repro.mp4 -map 0:v -map 1:a \
+  -c:v copy -c:a aac unpatched-repro.mp4
+python3 patch_elst.py unpatched-repro.mp4 mux-editlist-repro.mp4 1.8429
 
-# Add the edit list: trim the first 2s of video media so compliant playback
-# is back IN sync. This is the file to upload to Mux.
-python3 patch_elst.py repro_unpatched.mp4 mux-editlist-repro.mp4 2
+rm -f base-control.mp4 unpatched-control.mp4 base-repro.mp4 unpatched-repro.mp4
 
 # Demonstrate both behaviors locally with ffmpeg:
 #   honored:  ffplay mux-editlist-repro.mp4                      -> in sync
-#   ignored:  ffplay -ignore_editlist 1 mux-editlist-repro.mp4   -> flash 2s late
+#   ignored:  ffplay -ignore_editlist 1 mux-editlist-repro.mp4   -> flash ~1.8s late
